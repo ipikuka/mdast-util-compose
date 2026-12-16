@@ -237,7 +237,7 @@ Thank you for supporting open source! 🙌
 - [`recma-mdx-interpolate`](https://www.npmjs.com/package/recma-mdx-interpolate)
   – Recma plugin to enable interpolation of identifiers wrapped in curly braces within the `alt`, `src`, `href`, and `title` attributes of markdown link and image syntax in MDX.
 
-### My Unist Utils and Unified Plugins
+### My Unist/Mdast Utils and Unified Plugins
 
 I also build low-level utilities and plugins for the Unified ecosystem that can be used across Remark, Rehype, Recma, and other unist-based abstract syntax trees (ASTs).
 
@@ -245,6 +245,8 @@ I also build low-level utilities and plugins for the Unified ecosystem that can 
   – Unist utility to find the nodes between two nodes.
 - [`unified-log-tree`](https://www.npmjs.com/package/unified-log-tree)
   – Unified plugin to log abstract syntax trees (ASTs) for debugging without mutating.
+- [`mdast-util-compose`](https://www.npmjs.com/package/mdast-util-compose)
+  – Mdast utility to compose multiple independent trees into a single mutable tree without mutating the original trees.
 
 ## License
 
