@@ -1,6 +1,6 @@
 import { expectType, expectError } from "tsd";
 import type { Root, Nodes } from "mdast";
-import { composeMdast, getSourceId } from "../src/index.js";
+import { cloneMdast, composeMdast, getSourceId } from "../src/index.js";
 import type { Options, Resolve } from "../src/index.js";
 
 const root: Root = { type: "root", children: [] };
@@ -17,3 +17,7 @@ expectType<string | undefined>(getSourceId(root));
 expectError(composeMdast(root, { sources: new Map(), resolve }));
 expectError(composeMdast(root, { sources: {}, resolve: () => true }));
 expectError(composeMdast(root, { sources: {}, resolve, rootId: "root" }));
+
+expectType<Root>(cloneMdast(root));
+expectError(cloneMdast({ type: "paragraph", children: [] }));
+expectError(cloneMdast(root, {}));

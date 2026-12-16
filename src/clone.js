@@ -1,4 +1,3 @@
-// Provisional safety ceilings; reconcile with the NMRC MR19 reference before release.
 const MAX_CLONE_DEPTH = 512;
 const MAX_CLONE_ENTRIES = 1_000_000;
 
@@ -19,7 +18,8 @@ export function fail(message) {
  * @param {unknown} value
  * @param {number} [maxDepth=MAX_CLONE_DEPTH]
  * @param {number} [maxEntries=MAX_CLONE_ENTRIES]
- * @returns {void}
+ * @returns {number}
+ *   Number of entries visited in this clone graph.
  */
 export function validateClone(
   value,
@@ -102,19 +102,28 @@ export function validateClone(
       }
     }
   }
+  return entries;
 }
 
 /**
  * @template Value
  * @param {Value} value
+ * @param {number} [entries]
+ *   Already validated and budgeted entry count, when available.
+ * @param {(entries: number) => void} [account]
+ *   Account for an unplanned clone or a positive post-clone count difference.
  * @returns {Value}
  */
-export function clone(value) {
+export function clone(value, entries, account) {
   try {
-    validateClone(value);
+    if (entries === undefined) {
+      entries = validateClone(value);
+      account?.(entries);
+    }
     const result = structuredClone(value);
     // Also inspect the clone: native types can carry data outside enumerable properties.
-    validateClone(result);
+    const clonedEntries = validateClone(result);
+    if (clonedEntries > entries) account?.(clonedEntries - entries);
     return result;
   } catch (cause) {
     throw new Error(`[mdast-util-compose] Unable to clone AST data: ${String(cause)}`, {

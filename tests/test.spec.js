@@ -15,7 +15,7 @@ function root(...children) {
 function paragraph(value) {
   return { type: "paragraph", children: [{ type: "text", value }] };
 }
-/** @param {string} value @returns {RootContent} */
+/** @param {string} value @returns {import('mdast').Html} */
 function include(value) {
   return { type: "html", value };
 }
@@ -83,6 +83,7 @@ test("composeMdast", async function (t) {
           assert.equal(sourceId, undefined);
           return node.value;
         }
+        return undefined;
       },
     });
     assert.deepEqual(actual, root(paragraph("1"), paragraph("2")));
@@ -133,7 +134,12 @@ test("composeMdast", async function (t) {
       assert.notEqual(actual.data, input.data);
       assert.deepEqual(actual.children[0].data, child.data);
       assert.notEqual(actual.children[0].data, child.data);
-      assert.equal(actual.data?.omitted, undefined);
+
+      assert.equal(
+        /** @type {{ omitted?: boolean } | undefined} */ (/** @type {unknown} */ (actual.data))
+          ?.omitted,
+        undefined,
+      );
     },
   );
 
@@ -283,6 +289,89 @@ test("composeMdast", async function (t) {
         actual,
         root({ type: "blockquote", children: [paragraph("x")] }, shared),
       );
+    },
+  );
+
+  await t.test(
+    "should isolate shared structural nodes across skipped and expanded subtrees",
+    function () {
+      for (const reversed of [false, true]) {
+        for (const included of [false, true]) {
+          /** @type {import('mdast').Blockquote} */
+          const shared = { type: "blockquote", children: [include("s")] };
+          /** @type {import('mdast').Blockquote} */
+          const skipped = { type: "blockquote", children: [shared] };
+          const tree = reversed ? root(shared, skipped) : root(skipped, shared);
+          const input = included ? root(include("outer")) : tree;
+          let resolutions = 0;
+          const actual = composeMdast(input, {
+            sources: { outer: tree, s: root({ type: "thematicBreak" }) },
+            resolve(node, sourceId) {
+              if (node === skipped) return false;
+              if (node === shared.children[0]) resolutions++;
+              return resolve(node, sourceId);
+            },
+          });
+
+          const preserved = /** @type {import('mdast').Blockquote} */ (
+            actual.children[reversed ? 1 : 0]
+          );
+          const expanded = /** @type {import('mdast').Blockquote} */ (
+            actual.children[reversed ? 0 : 1]
+          );
+          const child = /** @type {import('mdast').Blockquote} */ (preserved.children[0]);
+          assert.equal(resolutions, 1);
+          assert.deepEqual(preserved, skipped);
+          assert.deepEqual(expanded.children, [{ type: "thematicBreak" }]);
+          assert.notEqual(child, expanded);
+          assert.notEqual(child, shared);
+          assert.equal(getSourceId(preserved), included ? "outer" : undefined);
+          assert.equal(getSourceId(child), included ? "outer" : undefined);
+          assert.equal(getSourceId(child.children[0]), included ? "outer" : undefined);
+          assert.equal(getSourceId(expanded), included ? "outer" : undefined);
+          assert.equal(getSourceId(expanded.children[0]), "s");
+          assert.equal(getSourceId(shared), undefined);
+          expanded.children.push(paragraph("changed"));
+          assert.deepEqual(child.children, [include("s")]);
+          assert.deepEqual(shared.children, [include("s")]);
+        }
+      }
+    },
+  );
+
+  await t.test(
+    "should isolate repeated structural children within preserved subtrees",
+    function () {
+      const shared = paragraph("shared");
+      const children = [shared, shared, shared];
+      /** @type {import('mdast').Blockquote} */
+      const first = { type: "blockquote", children };
+      /** @type {import('mdast').Blockquote} */
+      const second = { type: "blockquote", children };
+      const actual = composeMdast(root(include("s")), {
+        sources: { s: root(first, second) },
+        resolve(node) {
+          if (node.type === "blockquote") return false;
+          if (node.type === "html") return node.value;
+          return assert.fail("preserved descendant resolved");
+        },
+      });
+      const a = /** @type {import('mdast').Blockquote} */ (actual.children[0]);
+      const b = /** @type {import('mdast').Blockquote} */ (actual.children[1]);
+      assert.deepEqual(actual, root(first, second));
+      assert.notEqual(a.children, b.children);
+      const occurrences = [...a.children, ...b.children];
+      assert.equal(new Set(occurrences).size, 6);
+      for (const node of occurrences) {
+        assert.notEqual(node, shared);
+        assert.equal(getSourceId(node), "s");
+      }
+      const copy = /** @type {Paragraph} */ (occurrences[0]);
+      const text = /** @type {Text} */ (copy.children[0]);
+      assert.equal(getSourceId(text), "s");
+      text.value = "changed";
+      for (const node of occurrences.slice(1)) assert.deepEqual(node, paragraph("shared"));
+      assert.deepEqual(shared, paragraph("shared"));
     },
   );
 

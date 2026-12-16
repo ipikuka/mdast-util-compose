@@ -23,6 +23,8 @@ import { clone, fail, validateClone } from "./clone.js";
 /** @type {WeakMap<Node, string>} */
 const sourceIds = new WeakMap();
 
+const MAX_TOTAL_CLONE_ENTRIES = 5_000_000;
+
 /**
  * Get the source ID of a node in a composed tree.
  * Root-origin nodes and nodes not created by source expansion have no source ID.
@@ -119,6 +121,22 @@ function validateStructure(root) {
 }
 
 /**
+ * Clone an mdast root into an independent mutable tree.
+ * Source identities are not transferred to the clone.
+ *
+ * @param {Root} tree
+ *   Original tree.
+ * @returns {Root}
+ *   Cloned tree.
+ */
+export function cloneMdast(tree) {
+  validateRoot(tree);
+  const entries = validateClone(tree);
+  validateStructure(tree);
+  return clone(tree, entries);
+}
+
+/**
  * Compose independent mdast trees into one mutable tree.
  * The input trees are not modified. Each source occurrence is independently cloned.
  *
@@ -145,10 +163,24 @@ export function composeMdast(rootTree, options) {
   );
   /** @type {string[]} */
   const active = [];
-  /** @type {WeakSet<Root>} */
-  const validated = new WeakSet();
+  // Valid only for the current call: inputs and the resolver must be read-only.
+  /** @type {WeakMap<Root, number>} */
+  const validated = new WeakMap();
   let occurrences = 0;
   let nodes = 0;
+  let totalCloneEntries = 0;
+
+  /**
+   * @param {number} entries
+   */
+  function account(entries) {
+    totalCloneEntries += entries;
+    if (totalCloneEntries > MAX_TOTAL_CLONE_ENTRIES) {
+      throw fail(
+        `Composition exceeds the maximum total number of clone data entries (${MAX_TOTAL_CLONE_ENTRIES}).`,
+      );
+    }
+  }
 
   function countNode() {
     if (++nodes > maxNodes) throw fail(`Maximum node count (${maxNodes}) exceeded.`);
@@ -158,16 +190,18 @@ export function composeMdast(rootTree, options) {
    * @param {Root} tree
    */
   function validateTree(tree) {
-    if (!validated.has(tree)) {
+    let entries = validated.get(tree);
+    if (entries === undefined) {
       validateRoot(tree);
-      validateClone(tree.children);
+      entries = validateClone(tree.children);
       validateStructure(tree);
-      validated.add(tree);
+      validated.set(tree, entries);
     }
+    return entries;
   }
 
   /**
-   * @typedef {{kind: 'node', children: Plan[] | undefined, preserve: boolean, original: TreeNode} | {kind: 'source', tree: Root, sourceId: string, children: Plan[]}} Plan
+   * @typedef {{kind: 'node', children: Plan[] | undefined, preserve: boolean, original: TreeNode} | {kind: 'source', tree: Root, sourceId: string, children: Plan[], entries: number}} Plan
    */
 
   /**
@@ -205,11 +239,12 @@ export function composeMdast(rootTree, options) {
         throw fail(`Maximum source occurrence count (${maxOccurrences}) exceeded.`);
       }
       const tree = sources[result];
-      validateTree(tree);
+      const entries = validateTree(tree);
+      account(entries);
       active.push(result);
       const children = tree.children.map((child) => plan(child, result));
       active.pop();
-      return { kind: "source", tree, sourceId: result, children };
+      return { kind: "source", tree, sourceId: result, children, entries };
     }
     if (result === false) {
       countSubtree(node);
@@ -227,18 +262,49 @@ export function composeMdast(rootTree, options) {
   }
 
   /**
-   * @param {TreeNode} node
+   * Claim a structural occurrence, cloning from the original if its copy is
+   * already used by another occurrence.
+   *
+   * @param {TreeNode} original
+   * @param {TreeNode} copy
    * @param {string | undefined} sourceId
+   * @param {WeakSet<Node>} used
+   * @returns {TreeNode}
    */
-  function markSubtree(node, sourceId) {
-    const stack = [node];
-    while (stack.length) {
-      const current = /** @type {TreeNode} */ (stack.pop());
-      if (sourceId !== undefined) sourceIds.set(current, sourceId);
-      if (current.children) {
-        for (const child of current.children) stack.push(child);
+  function claimNode(original, copy, sourceId, used) {
+    if (used.has(copy)) copy = clone(original, undefined, account);
+    used.add(copy);
+    if (sourceId !== undefined) sourceIds.set(copy, sourceId);
+    return copy;
+  }
+
+  /**
+   * Preserve a subtree without resolving its descendants, while isolating
+   * structural occurrences shared with other parts of the tree.
+   *
+   * @param {TreeNode} original
+   * @param {TreeNode} copy
+   * @param {string | undefined} sourceId
+   * @param {WeakSet<Node>} used
+   * @returns {TreeNode}
+   */
+  function preserveSubtree(original, copy, sourceId, used) {
+    copy = claimNode(original, copy, sourceId, used);
+    if (copy.children) {
+      const children = copy.children;
+      const originals = /** @type {Node[]} */ (original.children);
+      let output = children;
+      for (let index = 0; index < children.length; index++) {
+        const child = preserveSubtree(originals[index], children[index], sourceId, used);
+        if (child !== children[index]) {
+          // Do not mutate an array that another structural occurrence may share.
+          if (output === children) output = children.slice();
+          output[index] = child;
+        }
       }
+      copy.children = output;
     }
+    return copy;
   }
 
   /**
@@ -256,31 +322,25 @@ export function composeMdast(rootTree, options) {
       if (entry.kind === "source") {
         const expanded = assemble(
           entry.children,
-          clone(entry.tree.children),
+          clone(entry.tree.children, entry.entries, account),
           entry.sourceId,
           new WeakSet(),
         );
         for (const child of expanded) output.push(child);
         continue;
       }
-      // A source may contain shared structural node objects. Do not let the
-      // second occurrence overwrite the first one's composition result.
-      const copy = /** @type {TreeNode} */ (
-        used.has(copies[index]) ? clone(entry.original) : copies[index]
-      );
-      used.add(copies[index]);
       if (entry.preserve) {
-        markSubtree(copy, sourceId);
-      } else {
-        if (sourceId !== undefined) sourceIds.set(copy, sourceId);
-        if (entry.children) {
-          copy.children = assemble(
-            entry.children,
-            /** @type {Node[]} */ (copy.children),
-            sourceId,
-            used,
-          );
-        }
+        output.push(preserveSubtree(entry.original, copies[index], sourceId, used));
+        continue;
+      }
+      const copy = claimNode(entry.original, copies[index], sourceId, used);
+      if (entry.children) {
+        copy.children = assemble(
+          entry.children,
+          /** @type {Node[]} */ (copy.children),
+          sourceId,
+          used,
+        );
       }
       output.push(copy);
     }
@@ -288,10 +348,11 @@ export function composeMdast(rootTree, options) {
   }
 
   validateTree(rootTree);
-  validateClone(rootTree);
+  const rootEntries = validateClone(rootTree);
+  account(rootEntries);
   countNode();
   const plans = rootTree.children.map((child) => plan(child, undefined));
-  const result = clone(rootTree);
+  const result = clone(rootTree, rootEntries, account);
   result.children = /** @type {Root['children']} */ (
     assemble(plans, result.children, undefined, new WeakSet())
   );

@@ -16,11 +16,13 @@ A warm thanks 🙌 to [@ErfanEbrahimnia](https://github.com/ErfanEbrahimnia), [@
 [![typescript][badge-typescript]][url-typescript]
 [![license][badge-license]][url-license]
 
-**`mdast-util-compose`** is a [mdast][mdast] utility to compose multiple source trees into a single mutable tree without modifying the original trees.
+**`mdast-util-compose`** is a [mdast][mdast] utility to clone a tree or compose multiple source trees into a single mutable tree without modifying the original trees.
 
 ## When should I use this?
 
 You may need to use **`mdast-util-compose`** when you develop a unified plugin or mdast utility that needs to analyze content from multiple trees as a single tree, for example to generate a table of contents or calculate reading time.
+
+You may also use it to capture an independent AST snapshot before other utilities or plugins modify the original tree.
 
 The utility does not parse markdown or MDX, load files, resolve imports, or execute components. You decide which nodes represent source occurrences.
 
@@ -36,14 +38,14 @@ npm install mdast-util-compose
 In Deno with [`esm.sh`][esmsh]:
 
 ```js
-import {composeMdast, getSourceId} from 'https://esm.sh/mdast-util-compose'
+import {cloneMdast, composeMdast, getSourceId} from 'https://esm.sh/mdast-util-compose'
 ```
 
 In browsers with [`esm.sh`][esmsh]:
 
 ```html
 <script type="module">
-  import {composeMdast, getSourceId} from 'https://esm.sh/mdast-util-compose?bundle'
+  import {cloneMdast, composeMdast, getSourceId} from 'https://esm.sh/mdast-util-compose?bundle'
 </script>
 ```
 
@@ -76,6 +78,18 @@ Yields:
 
 The resulting tree contains the headings Article, Introduction, and End, in that order. The original trees remain unchanged.
 
+### Cloning a tree
+
+```js
+import {fromMarkdown} from 'mdast-util-from-markdown'
+import {cloneMdast} from 'mdast-util-compose'
+
+const tree = fromMarkdown('# Article')
+const snapshot = cloneMdast(tree)
+```
+
+The snapshot is a mutable, independent copy of the original tree, including root metadata. No source resolution or composition takes place.
+
 ### With MDX
 
 When using a parser with MDX support, the resolver can recognize JSX occurrences instead:
@@ -97,7 +111,22 @@ The caller is responsible for verifying which JSX occurrences can be expanded, i
 
 ## API
 
-This package exports the identifiers [**`composeMdast`**][api-composeMdast] and [**`getSourceId`**][api-getSourceId]. There is no default export.
+This package exports the identifiers [**`cloneMdast`**][api-cloneMdast], [**`composeMdast`**][api-composeMdast] and [**`getSourceId`**][api-getSourceId]. There is no default export.
+
+### `cloneMdast`
+
+**`cloneMdast(tree)`**
+
+Clones an mdast tree, including its root metadata, using the same cloning safety checks as composition. Supported shared and circular metadata references within the tree are preserved. No resolver is called, and source IDs are not transferred when cloning a composed tree.
+
+###### Parameters
+
+*   `tree` ([`Root`][root])
+    — original tree
+
+###### Returns
+
+An independent mutable tree ([`Root`][root]).
 
 ### `composeMdast`
 
@@ -135,13 +164,13 @@ Limits must be positive safe integers. Unknown source IDs, circular source refer
 
 **`resolve(node, sourceId)`**
 
-Receives an original input node (treat it as read-only) and its owning source ID, or `undefined` for root-origin nodes. Root wrappers are not passed to the resolver.
+Receives an original input node (treat it as read-only) and its owning source ID, or `undefined` for root-origin nodes. Root wrappers are not passed to the resolver. Treat all input trees and registry entries as read-only throughout composition.
 
 *   Return a source ID to replace the node with that source's children.
 *   Return `undefined` to preserve the node and continue traversing its children.
 *   Return `false` to preserve the subtree without resolving its descendants.
 
-Preserved subtrees are still independently cloned, counted, and assigned source identity where applicable. Unused sources are not inspected.
+Preserved subtrees are still independently cloned, counted, and assigned source identity where applicable. Shared structural node references are isolated across occurrences, including preserved subtrees, so expanding one occurrence does not change another. Unused sources are not inspected.
 
 ### `getSourceId`
 
@@ -162,7 +191,9 @@ Source ID (`string | undefined`). Root-origin nodes have no ID. Repeated occurre
 
 The output root retains cloned root metadata. Source root metadata is not transferred; metadata of included children is retained. The utility does not normalize headings, links, footnotes, or positions. The caller is responsible for extension-specific content rules and downstream unified processing.
 
-Native `structuredClone` is used for copying. Custom prototypes and class behavior are not guaranteed to survive. Enumerable own accessors, function and symbol values, shared memory, and unsupported clone data are rejected. Circular metadata is supported, but structural child cycles are not. Internal clone validation limits also apply.
+Native `structuredClone` is used for copying. Custom prototypes and class behavior are not guaranteed to survive. Enumerable own accessors, function and symbol values, shared memory, and unsupported clone data are rejected. Circular metadata is supported, but structural child cycles are not. Internal clone validation limits apply to both cloning and composition.
+
+Composition also has an internal aggregate clone data limit, separate from `maxNodes` and the per-clone validation limits. The limit accounts for the data cloned from the root, each expanded source occurrence (including repeated occurrences), and any additional copies needed to isolate shared structural nodes. Unused sources do not contribute to this limit. A composition with few AST nodes but extensive metadata can therefore exceed the limit and throw an error. These safeguards constrain clone data complexity, not the exact amount of memory used.
 
 This utility provides input isolation, not sandboxing. In browsers and other environments, proxy traps may run during validation before native cloning rejects a proxy. Only supply cooperative inputs and callbacks.
 
@@ -173,6 +204,12 @@ This package is fully typed with TypeScript (using JSDoc). It exports the types 
 ## Compatibility
 
 This package is ESM-only and works in environments with native `structuredClone` and `Object.hasOwn`. No Node.js built-in modules are used in the implementation.
+
+## Related
+
+*   [unist-util-find-between](https://github.com/ipikuka/unist-util-find-between)
+*   [remark-flexible-toc](https://github.com/ipikuka/remark-flexible-toc)
+*   [rehype-flexible-slug](https://github.com/ipikuka/rehype-flexible-slug)
 
 ### Support My Work ([become a sponsor](https://github.com/sponsors/ipikuka) 🚀)
 
@@ -253,6 +290,7 @@ I also build low-level utilities and plugins for the Unified ecosystem that can 
 [esmsh]: https://esm.sh
 [unist]: https://github.com/syntax-tree/unist
 [node]: https://github.com/syntax-tree/unist#node
+[api-cloneMdast]: #clonemdast
 [api-composeMdast]: #composemdast
 [api-getSourceId]: #getsourceid
 [mdast]: https://github.com/syntax-tree/mdast
