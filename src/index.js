@@ -18,7 +18,7 @@
  *   Maximum number of nodes in the composed tree, including its root.
  */
 
-import { clone, fail, validateClone } from "./clone.js";
+import { clone, fail, validateClone, validateCloneGraph, validateRootClone } from "./clone.js";
 
 /** @type {WeakMap<Node, string>} */
 const sourceIds = new WeakMap();
@@ -200,6 +200,14 @@ export function composeMdast(rootTree, options) {
     return entries;
   }
 
+  function validateCompositionRoot() {
+    validateRoot(rootTree);
+    const children = validateCloneGraph(rootTree.children);
+    validateStructure(rootTree);
+    validated.set(rootTree, children.entries);
+    return validateRootClone(rootTree, children);
+  }
+
   /**
    * @typedef {{kind: 'node', children: Plan[] | undefined, preserve: boolean, original: TreeNode} | {kind: 'source', tree: Root, sourceId: string, children: Plan[], entries: number}} Plan
    */
@@ -347,8 +355,7 @@ export function composeMdast(rootTree, options) {
     return output;
   }
 
-  validateTree(rootTree);
-  const rootEntries = validateClone(rootTree);
+  const rootEntries = validateCompositionRoot();
   account(rootEntries);
   countNode();
   const plans = rootTree.children.map((child) => plan(child, undefined));

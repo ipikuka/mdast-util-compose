@@ -2,6 +2,15 @@ const MAX_CLONE_DEPTH = 512;
 const MAX_CLONE_ENTRIES = 1_000_000;
 
 const objectPrototype = /** @type {{prototype: object}} */ (Object).prototype;
+const retryRootValidation = Symbol();
+
+/**
+ * @typedef {object} CloneValidation
+ * @property {unknown} value
+ * @property {number} entries
+ * @property {number} maxDepth
+ * @property {WeakSet<object>} seen
+ */
 
 /**
  * @param {string} message
@@ -26,11 +35,44 @@ export function validateClone(
   maxDepth = MAX_CLONE_DEPTH,
   maxEntries = MAX_CLONE_ENTRIES,
 ) {
+  return validateCloneGraph(value, maxDepth, maxEntries).entries;
+}
+
+/**
+ * Validate one graph and retain its validation result for the current call.
+ *
+ * @param {unknown} value
+ * @param {number} [maxDepth=MAX_CLONE_DEPTH]
+ * @param {number} [maxEntries=MAX_CLONE_ENTRIES]
+ * @returns {CloneValidation}
+ */
+export function validateCloneGraph(
+  value,
+  maxDepth = MAX_CLONE_DEPTH,
+  maxEntries = MAX_CLONE_ENTRIES,
+) {
+  return inspectClone(value, maxDepth, maxEntries);
+}
+
+/**
+ * @param {unknown} value
+ * @param {number} maxDepth
+ * @param {number} maxEntries
+ * @param {CloneValidation} [reuse]
+ * @returns {CloneValidation}
+ */
+function inspectClone(value, maxDepth, maxEntries, reuse) {
   /** @type {WeakSet<object>} */
   const seen = new WeakSet();
   let entries = 0;
+  let deepest = 0;
   /** @type {Array<{value: unknown, depth: number}>} */
   const pending = [{ value, depth: 0 }];
+
+  /** @param {string} message @returns {never} */
+  function invalid(message) {
+    throw reuse ? retryRootValidation : fail(message);
+  }
 
   /**
    * @param {unknown} child
@@ -39,7 +81,7 @@ export function validateClone(
   function add(child, depth) {
     entries++;
     if (entries > maxEntries) {
-      throw fail("Clone data exceeds the maximum number of entries.");
+      invalid("Clone data exceeds the maximum number of entries.");
     }
     pending.push({ value: child, depth });
   }
@@ -48,25 +90,38 @@ export function validateClone(
     const item = /** @type {{value: unknown, depth: number}} */ (pending.pop());
     const { value: current, depth } = item;
     if (typeof current === "function" || typeof current === "symbol") {
-      throw fail("Clone data contains a function or symbol value.");
+      invalid("Clone data contains a function or symbol value.");
     }
     if (current === null || typeof current !== "object" || seen.has(current)) {
       continue;
     }
     if (depth > maxDepth) {
-      throw fail("Clone data exceeds the maximum nesting depth.");
+      invalid("Clone data exceeds the maximum nesting depth.");
     }
+    if (reuse && reuse.seen.has(current)) {
+      throw retryRootValidation;
+    }
+    if (depth > deepest) deepest = depth;
     seen.add(current);
 
+    const children = reuse && current === value ? reuse : undefined;
     // Inspect descriptors before reading any data properties.
     for (const key of Object.keys(current)) {
       const descriptor = /** @type {{value?: unknown}} */ (
         Object.getOwnPropertyDescriptor(current, key)
       );
       if (!("value" in descriptor)) {
-        throw fail(`Clone data contains an enumerable accessor property "${key}".`);
+        invalid(`Clone data contains an enumerable accessor property "${key}".`);
       }
-      add(descriptor.value, depth + 1);
+      if (children && key === "children" && descriptor.value === children.value) {
+        // The root's own children edge still contributes one entry.
+        entries += children.entries + 1;
+        if (entries > maxEntries) {
+          invalid("Clone data exceeds the maximum number of entries.");
+        }
+      } else {
+        add(descriptor.value, depth + 1);
+      }
     }
 
     // Native structuredClone also serializes the contents of built-in collections.
@@ -81,13 +136,13 @@ export function validateClone(
       }
     }
     if (objectPrototype.toString.call(current) === "[object SharedArrayBuffer]") {
-      throw fail("Clone data contains a SharedArrayBuffer.");
+      invalid("Clone data contains a SharedArrayBuffer.");
     }
     if (
       ArrayBuffer.isView(current) &&
       objectPrototype.toString.call(current.buffer) === "[object SharedArrayBuffer]"
     ) {
-      throw fail("Clone data contains a shared-memory-backed view.");
+      invalid("Clone data contains a shared-memory-backed view.");
     }
     // Error causes can be cloned even when non-enumerable.
     if (current instanceof Error) {
@@ -96,13 +151,34 @@ export function validateClone(
       );
       if (cause && !cause.enumerable) {
         if (!("value" in cause)) {
-          throw fail("Clone data contains an accessor error cause.");
+          invalid("Clone data contains an accessor error cause.");
         }
         add(cause.value, depth + 1);
       }
     }
   }
-  return entries;
+  return { value, entries, maxDepth: deepest, seen };
+}
+
+/**
+ * Reuse a validated children graph for a complete root validation when safe.
+ * Shared/circular metadata can change first-visit depths and entry counts, so
+ * fall back to the original full scan when reuse cannot reproduce it exactly.
+ *
+ * @param {unknown} root
+ * @param {CloneValidation} children
+ * @returns {number}
+ */
+export function validateRootClone(root, children) {
+  if (children.maxDepth < MAX_CLONE_DEPTH) {
+    try {
+      return inspectClone(root, MAX_CLONE_DEPTH, MAX_CLONE_ENTRIES, children).entries;
+    } catch (cause) {
+      if (cause !== retryRootValidation) throw cause;
+      // Preserve the full root scan's diagnostics and traversal semantics.
+    }
+  }
+  return validateClone(root);
 }
 
 /**
