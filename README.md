@@ -205,6 +205,10 @@ This package is fully typed with TypeScript (using JSDoc). It exports the types 
 
 This package is ESM-only and works in environments with native `structuredClone` and `Object.hasOwn`. No Node.js built-in modules are used in the implementation.
 
+## My Plugins
+
+I like to contribute the Unified / Remark / MDX ecosystem, so I recommend you to have a look my plugins.
+
 ### Support My Work ([become a sponsor](https://github.com/sponsors/ipikuka) 🚀)
 
 If you find **`mdast-util-compose`** or any of my projects is useful and helpful, please consider supporting my work. Your sponsorship means a lot to me and keeps these projects alive and updated! 💖
