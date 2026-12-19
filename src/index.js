@@ -18,7 +18,7 @@
  *   Maximum number of nodes in the composed tree, including its root.
  */
 
-import { clone, fail, validateClone, validateCloneGraph, validateRootClone } from "./clone.js";
+import { clone, fail, validateCloneGraph, validateRootClone } from "./clone.js";
 
 /** @type {WeakMap<Node, string>} */
 const sourceIds = new WeakMap();
@@ -131,9 +131,9 @@ function validateStructure(root) {
  */
 export function cloneMdast(tree) {
   validateRoot(tree);
-  const entries = validateClone(tree);
+  const { entries, plain } = validateCloneGraph(tree);
   validateStructure(tree);
-  return clone(tree, entries);
+  return clone(tree, entries, undefined, plain);
 }
 
 /**
@@ -164,7 +164,7 @@ export function composeMdast(rootTree, options) {
   /** @type {string[]} */
   const active = [];
   // Valid only for the current call: inputs and the resolver must be read-only.
-  /** @type {WeakMap<Root, number>} */
+  /** @type {WeakMap<Root, {entries: number, plain: boolean}>} */
   const validated = new WeakMap();
   let occurrences = 0;
   let nodes = 0;
@@ -190,26 +190,27 @@ export function composeMdast(rootTree, options) {
    * @param {Root} tree
    */
   function validateTree(tree) {
-    let entries = validated.get(tree);
-    if (entries === undefined) {
+    let validation = validated.get(tree);
+    if (validation === undefined) {
       validateRoot(tree);
-      entries = validateClone(tree.children);
+      const { entries, plain } = validateCloneGraph(tree.children);
       validateStructure(tree);
-      validated.set(tree, entries);
+      validation = { entries, plain };
+      validated.set(tree, validation);
     }
-    return entries;
+    return validation;
   }
 
   function validateCompositionRoot() {
     validateRoot(rootTree);
     const children = validateCloneGraph(rootTree.children);
     validateStructure(rootTree);
-    validated.set(rootTree, children.entries);
+    validated.set(rootTree, { entries: children.entries, plain: children.plain });
     return validateRootClone(rootTree, children);
   }
 
   /**
-   * @typedef {{kind: 'node', children: Plan[] | undefined, preserve: boolean, original: TreeNode} | {kind: 'source', tree: Root, sourceId: string, children: Plan[], entries: number}} Plan
+   * @typedef {{kind: 'node', children: Plan[] | undefined, preserve: boolean, original: TreeNode} | {kind: 'source', tree: Root, sourceId: string, children: Plan[], entries: number, plain: boolean}} Plan
    */
 
   /**
@@ -247,12 +248,12 @@ export function composeMdast(rootTree, options) {
         throw fail(`Maximum source occurrence count (${maxOccurrences}) exceeded.`);
       }
       const tree = sources[result];
-      const entries = validateTree(tree);
+      const { entries, plain } = validateTree(tree);
       account(entries);
       active.push(result);
       const children = tree.children.map((child) => plan(child, result));
       active.pop();
-      return { kind: "source", tree, sourceId: result, children, entries };
+      return { kind: "source", tree, sourceId: result, children, entries, plain };
     }
     if (result === false) {
       countSubtree(node);
@@ -330,7 +331,7 @@ export function composeMdast(rootTree, options) {
       if (entry.kind === "source") {
         const expanded = assemble(
           entry.children,
-          clone(entry.tree.children, entry.entries, account),
+          clone(entry.tree.children, entry.entries, account, entry.plain),
           entry.sourceId,
           new WeakSet(),
         );
@@ -355,11 +356,11 @@ export function composeMdast(rootTree, options) {
     return output;
   }
 
-  const rootEntries = validateCompositionRoot();
+  const { entries: rootEntries, plain: rootPlain } = validateCompositionRoot();
   account(rootEntries);
   countNode();
   const plans = rootTree.children.map((child) => plan(child, undefined));
-  const result = clone(rootTree, rootEntries, account);
+  const result = clone(rootTree, rootEntries, account, rootPlain);
   result.children = /** @type {Root['children']} */ (
     assemble(plans, result.children, undefined, new WeakSet())
   );

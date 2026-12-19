@@ -10,6 +10,8 @@ const retryRootValidation = Symbol();
  * @property {number} entries
  * @property {number} maxDepth
  * @property {WeakSet<object>} seen
+ * @property {boolean} plain
+ *   Whether the graph consists only of primitives, arrays and plain objects.
  */
 
 /**
@@ -66,6 +68,7 @@ function inspectClone(value, maxDepth, maxEntries, reuse) {
   const seen = new WeakSet();
   let entries = 0;
   let deepest = 0;
+  let plain = reuse ? reuse.plain : true;
   /** @type {Array<{value: unknown, depth: number}>} */
   const pending = [{ value, depth: 0 }];
 
@@ -103,6 +106,9 @@ function inspectClone(value, maxDepth, maxEntries, reuse) {
     }
     if (depth > deepest) deepest = depth;
     seen.add(current);
+    if (!Array.isArray(current) && Object.getPrototypeOf(current) !== objectPrototype) {
+      plain = false;
+    }
 
     const children = reuse && current === value ? reuse : undefined;
     // Inspect descriptors before reading any data properties.
@@ -157,7 +163,7 @@ function inspectClone(value, maxDepth, maxEntries, reuse) {
       }
     }
   }
-  return { value, entries, maxDepth: deepest, seen };
+  return { value, entries, maxDepth: deepest, seen, plain };
 }
 
 /**
@@ -167,18 +173,18 @@ function inspectClone(value, maxDepth, maxEntries, reuse) {
  *
  * @param {unknown} root
  * @param {CloneValidation} children
- * @returns {number}
+ * @returns {CloneValidation}
  */
 export function validateRootClone(root, children) {
   if (children.maxDepth < MAX_CLONE_DEPTH) {
     try {
-      return inspectClone(root, MAX_CLONE_DEPTH, MAX_CLONE_ENTRIES, children).entries;
+      return inspectClone(root, MAX_CLONE_DEPTH, MAX_CLONE_ENTRIES, children);
     } catch (cause) {
       if (cause !== retryRootValidation) throw cause;
       // Preserve the full root scan's diagnostics and traversal semantics.
     }
   }
-  return validateClone(root);
+  return validateCloneGraph(root);
 }
 
 /**
@@ -188,15 +194,19 @@ export function validateRootClone(root, children) {
  *   Already validated and budgeted entry count, when available.
  * @param {(entries: number) => void} [account]
  *   Account for an unplanned clone or a positive post-clone count difference.
+ * @param {boolean} [plain=false]
+ *   Whether the already validated value contains only plain data.
  * @returns {Value}
  */
-export function clone(value, entries, account) {
+export function clone(value, entries, account, plain = false) {
   try {
     if (entries === undefined) {
-      entries = validateClone(value);
+      ({ entries, plain } = validateCloneGraph(value));
       account?.(entries);
     }
     const result = structuredClone(value);
+    // A native clone of validated plain data cannot introduce other data.
+    if (plain) return result;
     // Also inspect the clone: native types can carry data outside enumerable properties.
     const clonedEntries = validateClone(result);
     if (clonedEntries > entries) account?.(clonedEntries - entries);

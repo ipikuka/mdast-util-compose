@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clone, validateClone } from "../src/clone.js";
-import { composeMdast } from "../src/index.js";
+import { clone, validateClone, validateCloneGraph } from "../src/clone.js";
+import { cloneMdast, composeMdast } from "../src/index.js";
 
 test("clone safety", async function (t) {
   await t.test("should preserve cloneable data and circular metadata", function () {
@@ -76,6 +76,66 @@ test("clone safety", async function (t) {
     assert.throws(() => validateClone({ a: 1, b: 2 }, 10, 1), /maximum number of entries/);
     validateClone({ a: 1 }, 1, 1);
     validateClone({ a: { b: {} } }, 2, 2);
+  });
+  await t.test("should recognize plain data conservatively", function () {
+    class Position {
+      line = 1;
+    }
+    const shared = { value: 1 };
+    const circular = { list: [shared, shared, null], self: /** @type {unknown} */ (null) };
+    circular.self = circular;
+    for (const value of [1, [], {}, circular]) {
+      assert.equal(validateCloneGraph(value).plain, true);
+    }
+    for (const value of [
+      new Position(),
+      /** @type {unknown} */ (Object.create(null)),
+      new Map([["k", 1]]),
+      new Set([1]),
+      new Date(0),
+      new Error("x"),
+      new Uint8Array(1),
+      new ArrayBuffer(1),
+    ]) {
+      assert.equal(validateCloneGraph({ list: [value] }).plain, false);
+    }
+  });
+  await t.test("should inspect the clone unless the validated value is plain", function (t) {
+    const unsafe = {
+      get value() {
+        return assert.fail("getter invoked");
+      },
+    };
+    t.mock.method(globalThis, "structuredClone", () => unsafe);
+    assert.equal(clone({ a: 1 }), unsafe);
+    assert.equal(clone({ a: 1 }, 1, undefined, true), unsafe);
+    assert.throws(() => clone({ a: 1 }, 1), /enumerable accessor/);
+    assert.throws(() => clone({ a: new Map([["k", 1]]) }), /enumerable accessor/);
+  });
+  await t.test("should reject shared memory that only its clone reveals", function () {
+    const buffer = new SharedArrayBuffer(4);
+    Object.defineProperty(buffer, Symbol.toStringTag, { value: "Object" });
+    assert.equal(validateClone({ buffer }), 1);
+    /** @returns {import('mdast').Root} */
+    const tree = () => ({ type: "root", children: [{ type: "html", value: "s" }] });
+    const inChildren = tree();
+    inChildren.children[0].data = /** @type {import('mdast').HtmlData} */ ({ buffer });
+    const inRoot = tree();
+    inRoot.data = /** @type {import('mdast').RootData} */ ({ buffer });
+    const options = { sources: {}, resolve: () => undefined };
+    for (const unsafe of [inChildren, inRoot]) {
+      assert.throws(() => cloneMdast(unsafe), /SharedArrayBuffer/);
+      assert.throws(() => composeMdast(unsafe, options), /SharedArrayBuffer/);
+    }
+    assert.throws(
+      () =>
+        composeMdast(tree(), {
+          sources: { s: inChildren },
+          resolve: (node, sourceId) =>
+            sourceId === undefined && node.type === "html" ? "s" : undefined,
+        }),
+      /SharedArrayBuffer/,
+    );
   });
   await t.test("should leave unused unsafe sources untouched", function () {
     const data = {
